@@ -2,9 +2,15 @@ const Appointment = require('../models/appointmentModel');
 const Doctor = require('../models/doctorModel');
 const catchAsync = require('../utils/catchAsync');
 const AppError = require('../utils/appError');
+const sendEmail = require('../utils/email');
 
 /**
- * @desc    Book a new appointment with validation checks
+ * @desc    Helper to format Date object into readable YYYY-MM-DD string
+ */
+const formatDate = (date) => new Date(date).toISOString().split('T')[0];
+
+/**
+ * @desc    Book a new appointment with validation checks & send confirmation emails
  * @route   POST /api/appointments
  * @access  Private (Patients only)
  */
@@ -12,8 +18,8 @@ const bookAppointment = catchAsync(async (req, res, next) => {
     const { doctorId, date, timeSlot } = req.body;
     const patientId = req.user._id;
 
-    // 1. Verify doctor existence
-    const doctor = await Doctor.findById(doctorId);
+    // 1. Verify doctor existence & populate user details for email notification
+    const doctor = await Doctor.findById(doctorId).populate('user', 'name email');
     if (!doctor) {
         return next(new AppError('Doctor not found with this ID.', 404));
     }
@@ -73,6 +79,30 @@ const bookAppointment = catchAsync(async (req, res, next) => {
         timeSlot,
     });
 
+// 6. Send booking confirmation emails concurrently (non-blocking)
+    const readableDate = formatDate(appointmentDate);
+    const rawDoctorName = doctor.user?.name || 'Doctor';
+    const doctorTitle = /^dr\.?\s/i.test(rawDoctorName) ? rawDoctorName : `Dr. ${rawDoctorName}`;
+
+    try {
+        await Promise.all([
+            sendEmail({
+                email: req.user.email,
+                subject: 'Appointment Booking Confirmation - Clinic Booking',
+                message: `Hi ${req.user.name},\n\nYour appointment has been booked successfully!\n• Doctor: ${doctorTitle}\n• Date: ${readableDate} (${requestedDay})\n• Time: ${timeSlot}\n\nThank you for choosing Clinic Booking.`,
+            }),
+            doctor.user?.email
+                ? sendEmail({
+                      email: doctor.user.email,
+                      subject: 'New Appointment Scheduled - Clinic Booking',
+                      message: `Hi ${doctorTitle},\n\nYou have a new appointment scheduled:\n• Patient: ${req.user.name}\n• Date: ${readableDate} (${requestedDay})\n• Time: ${timeSlot}`,
+                  })
+                : Promise.resolve(),
+        ]);
+    } catch (err) {
+        console.error('Booking notification email failed:', err.message);
+    }
+
     res.status(201).json({
         status: 'success',
         data: {
@@ -80,6 +110,8 @@ const bookAppointment = catchAsync(async (req, res, next) => {
         },
     });
 });
+
+
 /**
  * @desc    Get appointments for the current logged-in user (doctor or patient)
  * @route   GET /api/appointments/my-appointments
@@ -93,7 +125,7 @@ const getMyAppointments = catchAsync(async (req, res, next) => {
         filter.patient = req.user._id;
     } else if (req.user.role === 'doctor') {
         const doctorProfile = await Doctor.findOne({ user: req.user._id });
-        
+
         // 2. Handle missing doctor profile using AppError
         if (!doctorProfile) {
             return next(new AppError('Doctor profile not found.', 404));
@@ -119,27 +151,32 @@ const getMyAppointments = catchAsync(async (req, res, next) => {
         },
     });
 });
+
 /**
- * @desc    Cancel an appointment
+ * @desc    Cancel an appointment & notify both parties via email
  * @route   PATCH /api/appointments/:id/cancel
  * @access  Private
  */
 const cancelAppointment = catchAsync(async (req, res, next) => {
-    // 1. Find the appointment by ID
-    const appointment = await Appointment.findById(req.params.id);
+    // 1. Find the appointment by ID and populate patient & doctor details
+    const appointment = await Appointment.findById(req.params.id)
+        .populate('patient', 'name email')
+        .populate({
+            path: 'doctor',
+            populate: { path: 'user', select: 'name email' },
+        });
 
     if (!appointment) {
         return next(new AppError('Appointment not found.', 404));
     }
 
-    // 2. Authorization checks: 
-    // Check if the user is either the patient who booked the appointment or the doctor assigned to it
-    const isPatient = appointment.patient.toString() === req.user._id.toString();
-    
+    // 2. Authorization checks
+    const isPatient = appointment.patient._id.toString() === req.user._id.toString();
+
     let isDoctor = false;
     if (req.user.role === 'doctor') {
         const doctorProfile = await Doctor.findOne({ user: req.user._id });
-        if (doctorProfile && appointment.doctor.toString() === doctorProfile._id.toString()) {
+        if (doctorProfile && appointment.doctor._id.toString() === doctorProfile._id.toString()) {
             isDoctor = true;
         }
     }
@@ -153,7 +190,34 @@ const cancelAppointment = catchAsync(async (req, res, next) => {
     appointment.status = 'cancelled';
     await appointment.save();
 
-    // 4. Send response
+    // 4. Send cancellation notifications concurrently (non-blocking)
+    const readableDate = formatDate(appointment.date);
+    const rawDoctorName = appointment.doctor?.user?.name || 'Doctor';
+    const doctorTitle = /^dr\.?\s/i.test(rawDoctorName) ? rawDoctorName : `Dr. ${rawDoctorName}`;
+    const patientName = appointment.patient?.name || 'Patient';
+
+    try {
+        await Promise.all([
+            appointment.patient?.email
+                ? sendEmail({
+                      email: appointment.patient.email,
+                      subject: 'Appointment Cancelled - Clinic Booking',
+                      message: `Hi ${patientName},\n\nYour appointment with ${doctorTitle} scheduled on ${readableDate} at ${appointment.timeSlot} has been cancelled.`,
+                  })
+                : Promise.resolve(),
+            appointment.doctor?.user?.email
+                ? sendEmail({
+                      email: appointment.doctor.user.email,
+                      subject: 'Appointment Cancelled - Clinic Booking',
+                      message: `Hi ${doctorTitle},\n\nThe appointment with patient ${patientName} scheduled on ${readableDate} at ${appointment.timeSlot} has been cancelled.`,
+                  })
+                : Promise.resolve(),
+        ]);
+    } catch (err) {
+        console.error('Cancellation notification email failed:', err.message);
+    }
+
+    // 5. Send response
     res.status(200).json({
         status: 'success',
         message: 'Appointment cancelled successfully.',
@@ -162,8 +226,9 @@ const cancelAppointment = catchAsync(async (req, res, next) => {
         },
     });
 });
+
 /**
- * @desc    Mark an appointment as completed and attach clinical notes (Doctor only)
+ * @desc    Mark an appointment as completed, attach clinical notes & email patient summary
  * @route   PATCH /api/appointments/:id/complete
  * @access  Private (Doctor)
  */
@@ -176,8 +241,8 @@ const completeAppointment = catchAsync(async (req, res, next) => {
         return next(new AppError('Only registered doctors can complete appointments.', 403));
     }
 
-    // 2. Find the appointment by ID
-    const appointment = await Appointment.findById(req.params.id);
+    // 2. Find the appointment by ID & populate patient info
+    const appointment = await Appointment.findById(req.params.id).populate('patient', 'name email');
     if (!appointment) {
         return next(new AppError('Appointment not found.', 404));
     }
@@ -203,7 +268,30 @@ const completeAppointment = catchAsync(async (req, res, next) => {
 
     await appointment.save();
 
-    // 6. Send successful response
+    // 6. Email visit summary & review invitation to patient (non-blocking)
+    if (appointment.patient?.email) {
+        const readableDate = formatDate(appointment.date);
+        const clinicalNotes = [
+            diagnosis ? `• Diagnosis: ${diagnosis}` : null,
+            prescription ? `• Prescription: ${prescription}` : null,
+        ]
+            .filter(Boolean)
+            .join('\n');
+
+        try {
+            await sendEmail({
+                email: appointment.patient.email,
+                subject: 'Visit Summary & Feedback - Clinic Booking',
+                message: `Hi ${appointment.patient.name},\n\nThank you for visiting Dr. ${req.user.name} on ${readableDate}.\n${
+                    clinicalNotes ? `\nClinical Notes:\n${clinicalNotes}\n` : ''
+                }\nWe would appreciate it if you could rate your experience and leave a review for Dr. ${req.user.name} in the app!`,
+            });
+        } catch (err) {
+            console.error('Completion notification email failed:', err.message);
+        }
+    }
+
+    // 7. Send successful response
     res.status(200).json({
         status: 'success',
         message: 'Appointment completed successfully.',
@@ -212,9 +300,10 @@ const completeAppointment = catchAsync(async (req, res, next) => {
         },
     });
 });
+
 module.exports = {
     bookAppointment,
     getMyAppointments,
     cancelAppointment,
     completeAppointment,
-}
+};

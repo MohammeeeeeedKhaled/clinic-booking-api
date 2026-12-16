@@ -7,7 +7,7 @@ const TIME_24H_REGEX = /^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/;
  * @desc    Validation rules for booking a new appointment (POST /api/appointments)
  */
 exports.createAppointmentValidator = [
-    body('doctor')
+    body('doctorId')
         .notEmpty()
         .withMessage('Appointment must belong to a doctor.')
         .isMongoId()

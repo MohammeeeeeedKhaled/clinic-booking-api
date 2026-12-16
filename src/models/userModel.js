@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const userSchema = new mongoose.Schema({
         name: {
             type: String,
@@ -43,7 +44,20 @@ const userSchema = new mongoose.Schema({
                 /^01[0125][0-9]{8}$/,
                 'Please enter a valid 11-digit Egyptian phone number',
             ]
-        }
+        },
+        // Email Verification (OTP) Fields
+        isVerified: {
+            type: Boolean,
+            default: false,
+        },
+        emailVerificationCode: String,
+        emailVerificationExpires: Date,
+
+        // Password Reset (OTP) Fields
+        passwordChangedAt: Date,
+        passwordResetCode: String,
+        passwordResetExpires: Date,
+        passwordResetVerified: Boolean,
     },
     {
     timestamps: true, // Automatically generates and manages 'createdAt' and 'updatedAt' UTC date fields

@@ -47,9 +47,27 @@ exports.registerValidator = [
     validate,
 ];
 
-/**
- * @desc    Validation rules for user login
- */
+exports.verifyEmailValidator = [
+    body('email')
+        .trim()
+        .notEmpty()
+        .withMessage('Enter Your email')
+        .isEmail()
+        .withMessage('Please provide a valid email address')
+        .normalizeEmail(),
+
+    body('verificationCode')
+        .trim()
+        .notEmpty()
+        .withMessage('Verification code is required')
+        .isLength({ min: 6, max: 6 })
+        .withMessage('Verification code must be 6 digits')
+        .isNumeric()
+        .withMessage('Verification code must contain only numbers'),
+
+    validate,
+];
+
 exports.loginValidator = [
     body('email')
         .trim()
@@ -62,6 +80,51 @@ exports.loginValidator = [
     body('password')
         .notEmpty()
         .withMessage('Enter a password'),
+
+    validate,
+];
+
+exports.forgotPasswordValidator = [
+    body('email')
+        .trim()
+        .notEmpty()
+        .withMessage('Enter Your email')
+        .isEmail()
+        .withMessage('Please provide a valid email address')
+        .normalizeEmail(),
+
+    validate,
+];
+
+exports.verifyResetCodeValidator = [
+    body('resetCode')
+        .trim()
+        .notEmpty()
+        .withMessage('Reset code is required')
+        .isLength({ min: 6, max: 6 })
+        .withMessage('Reset code must be 6 digits')
+        .isNumeric()
+        .withMessage('Reset code must contain only numbers'),
+
+    validate,
+];
+
+exports.resetPasswordValidator = [
+    body('email')
+        .trim()
+        .notEmpty()
+        .withMessage('Enter Your email')
+        .isEmail()
+        .withMessage('Please provide a valid email address')
+        .normalizeEmail(),
+
+    body('newPassword')
+        .notEmpty()
+        .withMessage('Enter a new password')
+        .matches(PASSWORD_REGEX)
+        .withMessage(
+            'Password must be at least 8 characters long and include an uppercase letter, lowercase letter, number, and special character'
+        ),
 
     validate,
 ];
